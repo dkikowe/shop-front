@@ -1,0 +1,1028 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { Login } from './components/auth/Login';
+import { RoleSelection } from './components/auth/RoleSelection';
+import { StoreRegistration } from './components/auth/StoreRegistration';
+import { BrandRegistration } from './components/auth/BrandRegistration';
+import { Sidebar } from './components/Sidebar';
+import { TopBar } from './components/TopBar';
+import { MobileNav } from './components/MobileNav';
+import { ProductList } from './components/store/ProductList';
+import { ProductForm } from './components/store/ProductForm';
+import { BrandProductSelector } from './components/store/BrandProductSelector';
+import { Inventory } from './components/store/Inventory';
+import { CategoryManagement } from './components/store/CategoryManagement';
+import { ProductCatalog } from './components/brand/ProductCatalog';
+import { BrandProductForm } from './components/brand/BrandProductForm';
+import { StoreSearch } from './components/store/StoreSearch';
+import { AccountSettings } from './components/settings/AccountSettings';
+import { BuyerHome } from './components/buyer/BuyerHome';
+import { BrandModeration } from './components/admin/BrandModeration';
+import { User, UserRole, StoreProfile, BrandProfile, Product, Category } from './types';
+import api from './api/axios';
+import axios from 'axios';
+import { uploadPhoto } from './api/upload';
+import { toast } from 'sonner';
+
+type ApiListResponse<T> = {
+  items: T[];
+  total?: number;
+};
+
+type ApiCategory = {
+  id: string;
+  name: string;
+};
+
+type ApiUser = {
+  id: string;
+  role: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  storeId?: string;
+  brandId?: string;
+  brandName?: string;
+  distributorId?: string;
+  isActive?: boolean;
+};
+
+type ApiStore = {
+  id: string;
+  name: string;
+  address: string;
+  location: {
+    lat: number;
+    lng: number;
+  };
+  description?: string;
+  photos?: string[];
+};
+
+type ApiProduct = {
+  id: string;
+  name: string;
+  description?: string;
+  categoryId?: string;
+  category?: {
+    id: string;
+    name: string;
+    parentId?: string;
+  };
+  images?: string[];
+  sku?: string;
+  weight?: string;
+  volume?: string;
+  unitsPerPack?: number;
+  brandName?: string;
+  packageInfo?: string;
+  storageLife?: string;
+  productionDate?: string;
+  allergens?: string | string[];
+  ageRestrictions?: string;
+};
+
+type ApiOffer = {
+  id: string;
+  productId?: string;
+  storeId?: string;
+  price: number;
+  currency: string;
+  isAvailable?: boolean;
+  quantity?: number;
+  product?: ApiProduct;
+};
+
+type ApiAuthResponse = {
+  accessToken: string;
+  refreshToken: string;
+  expiresIn: number;
+  user: {
+    id: string;
+    role: string;
+    email: string;
+    brandId?: string;
+    brandName?: string;
+    storeId?: string;
+    firstName?: string;
+    lastName?: string;
+    distributorId?: string;
+    isActive?: boolean;
+  };
+};
+
+export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [userId, setUserId] = useState<string | null>(localStorage.getItem('userId'));
+  const [storeId, setStoreId] = useState<string | null>(localStorage.getItem('storeId'));
+  const [isSessionRestoring, setIsSessionRestoring] = useState(true);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [offers, setOffers] = useState<ApiOffer[]>([]);
+  const [stores, setStores] = useState<ApiStore[]>([]);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [showProductForm, setShowProductForm] = useState(false);
+  const [showBrandProductSelector, setShowBrandProductSelector] = useState(false);
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const brandProducts = useMemo(
+    () => products.filter((product) => product.createdBy === 'brand'),
+    [products]
+  );
+
+  const mapApiRoleToUserRole = (role: string | undefined): UserRole => {
+    if (!role) return 'store';
+    const upperRole = role.toUpperCase();
+
+    // Привязка строк роли из бэкенда к фронтовым ролям
+    if (upperRole.includes('ADMIN')) return 'admin';
+    if (upperRole.includes('BRAND')) return 'brand';
+    if (upperRole.includes('DISTRIBUTOR')) return 'brand';
+    if (upperRole.includes('STORE')) return 'store';
+
+    // По умолчанию считаем пользователя магазином
+    return 'store';
+  };
+
+  const resolveRole = (): UserRole => {
+    const storedRole = localStorage.getItem('userRole');
+    return storedRole === 'brand' || storedRole === 'store' || storedRole === 'buyer' || storedRole === 'admin'
+      ? storedRole
+      : 'store';
+  };
+
+  const encodeCredentials = (email: string, password: string) => {
+    const value = `${email}:${password}`;
+    return btoa(unescape(encodeURIComponent(value)));
+  };
+
+  const mapApiProduct = (apiProduct: ApiProduct, overrides: Partial<Product> = {}): Product => {
+    const createdBy = overrides.createdBy ?? 'brand';
+    return {
+      id: apiProduct.id,
+      name: apiProduct.name ?? overrides.name ?? '—',
+      categoryId: apiProduct.categoryId ?? apiProduct.category?.id ?? overrides.categoryId ?? '',
+      sku: apiProduct.sku ?? overrides.sku ?? '—',
+      quantity: overrides.quantity ?? 0,
+      weight: apiProduct.weight ?? overrides.weight ?? '—',
+      volume: apiProduct.volume ?? overrides.volume ?? '—',
+      unitsPerBox: apiProduct.unitsPerPack ?? overrides.unitsPerBox ?? 1,
+      createdBy,
+      brandName: apiProduct.brandName ?? overrides.brandName ?? (createdBy === 'brand' ? 'Бренд' : undefined),
+      images: apiProduct.images ?? overrides.images,
+      packageInfo: apiProduct.packageInfo ?? overrides.packageInfo,
+      storageLife: apiProduct.storageLife ?? overrides.storageLife,
+      productionDate: apiProduct.productionDate ?? overrides.productionDate,
+      allergens: apiProduct.allergens ?? overrides.allergens,
+      ageRestrictions: apiProduct.ageRestrictions ?? overrides.ageRestrictions,
+      offerId: overrides.offerId,
+      storeId: overrides.storeId,
+      price: overrides.price,
+      currency: overrides.currency,
+      isAvailable: overrides.isAvailable,
+    };
+  };
+
+  useEffect(() => {
+    let isActive = true;
+    const restoreSession = async () => {
+      const accessToken = localStorage.getItem('accessToken');
+      const storedUserId = localStorage.getItem('userId');
+      if (!accessToken || !storedUserId) {
+        if (isActive) setIsSessionRestoring(false);
+        return;
+      }
+      try {
+        const userResponse = await api.get<ApiUser>(`/users/${storedUserId}`);
+        if (!isActive) return;
+        const role = mapApiRoleToUserRole(
+          userResponse.data.role ?? localStorage.getItem('userRole') ?? undefined
+        );
+        setUser({
+          id: userResponse.data.id,
+          email: userResponse.data.email,
+          role,
+          profileComplete: true,
+          firstName: userResponse.data.firstName,
+          lastName: userResponse.data.lastName,
+          storeId: userResponse.data.storeId,
+          brandId: userResponse.data.brandId ?? localStorage.getItem('brandId') ?? undefined,
+          brandName: userResponse.data.brandName,
+          distributorId: userResponse.data.distributorId,
+          isActive: userResponse.data.isActive,
+        });
+        setUserId(userResponse.data.id);
+        localStorage.setItem('userId', userResponse.data.id);
+        if (userResponse.data.brandId) {
+          localStorage.setItem('brandId', userResponse.data.brandId);
+        }
+        if (userResponse.data.storeId) {
+          setStoreId(userResponse.data.storeId);
+          localStorage.setItem('storeId', userResponse.data.storeId);
+        }
+      } catch (error) {
+        console.warn('Не удалось восстановить сессию', error);
+        localStorage.removeItem('accessToken');
+        localStorage.removeItem('refreshToken');
+        localStorage.removeItem('userId');
+        localStorage.removeItem('storeId');
+        localStorage.removeItem('brandId');
+        localStorage.removeItem('userRole');
+      } finally {
+        if (isActive) setIsSessionRestoring(false);
+      }
+    };
+    restoreSession();
+    return () => {
+      isActive = false;
+    };
+  }, []);
+
+  // Auth handlers
+  const handleLogin = async (email: string, password: string) => {
+    try {
+      const credentials = encodeCredentials(email, password);
+      const response = await api.post<ApiAuthResponse>('/auth/login', { credentials });
+      const { accessToken, refreshToken, user: authedUser, expiresIn } = response.data;
+
+      if (accessToken) {
+        localStorage.setItem('accessToken', accessToken);
+      }
+      if (refreshToken) {
+        localStorage.setItem('refreshToken', refreshToken);
+      }
+      if (expiresIn) {
+        // Можно сохранить время истечения токена, если нужно
+        localStorage.setItem('tokenExpiresIn', expiresIn.toString());
+      }
+
+      if (!authedUser) {
+        toast.error('Не удалось получить данные пользователя.');
+        return;
+      }
+
+      const role = mapApiRoleToUserRole(authedUser.role);
+      setUser({
+        id: authedUser.id,
+        email: authedUser.email,
+        role,
+        profileComplete: true,
+        firstName: authedUser.firstName,
+        lastName: authedUser.lastName,
+        storeId: authedUser.storeId,
+        brandId: authedUser.brandId,
+        brandName: authedUser.brandName,
+        distributorId: authedUser.distributorId,
+        isActive: authedUser.isActive,
+      });
+      setUserId(authedUser.id);
+      localStorage.setItem('userId', authedUser.id);
+
+      if (authedUser.brandId) {
+        localStorage.setItem('brandId', authedUser.brandId);
+      }
+
+      if (authedUser.storeId) {
+        setStoreId(authedUser.storeId);
+        localStorage.setItem('storeId', authedUser.storeId);
+        await api.get<ApiStore>(`/stores/${authedUser.storeId}`);
+      }
+      localStorage.setItem('userRole', role);
+      if (role === 'admin') {
+        navigate('/admin/brands', { replace: true });
+      } else if (role === 'brand') {
+        navigate('/brand/catalog', { replace: true });
+      } else {
+        navigate('/store/products', { replace: true });
+      }
+    } catch (error) {
+      console.error('Ошибка входа', error);
+      toast.error('Не удалось войти. Проверьте логин и пароль.');
+    }
+  };
+
+  const handleRoleSelection = (role: UserRole) => {
+    if (role === 'store') {
+      navigate('/register/store');
+      return;
+    }
+    if (role === 'brand') {
+      navigate('/register/brand');
+      return;
+    }
+
+    // Для остальных ролей пока только сообщаем, что регистрация будет позже
+    toast.info('Регистрация этой роли появится позже. Сейчас доступны магазин и бренд.');
+  };
+
+  const handleStoreRegistration = async (profile: StoreProfile) => {
+    try {
+      let logoUrl: string | undefined;
+      if (profile.logoFile) {
+        logoUrl = await uploadPhoto(profile.logoFile);
+      }
+
+      const userResponse = await api.post<ApiAuthResponse>('/users', {
+        role: 'STORE',
+        email: profile.email,
+        firstName: profile.firstName,
+        lastName: profile.lastName,
+        password: profile.password,
+        isActive: true,
+        store: {
+          name: profile.storeName,
+          address: `${profile.address}, ${profile.city}, ${profile.country}`,
+          location: {
+            link: profile.locationLink,
+          },
+          description: profile.description || undefined,
+          photos: logoUrl ? [logoUrl] : undefined,
+        },
+      });
+
+      const { user: createdUser, accessToken, refreshToken } = userResponse.data || {};
+      if (accessToken) {
+        localStorage.setItem('accessToken', accessToken);
+      }
+      if (refreshToken) {
+        localStorage.setItem('refreshToken', refreshToken);
+      }
+      if (!createdUser) {
+        toast.error('Не удалось получить пользователя после регистрации.');
+        return;
+      }
+      setUser({
+        id: createdUser.id,
+        email: createdUser.email,
+        role: 'store',
+        profileComplete: true,
+        firstName: createdUser.firstName,
+        lastName: createdUser.lastName,
+        storeId: createdUser.storeId,
+        isActive: createdUser.isActive,
+        logoUrl,
+      });
+      setUserId(createdUser.id);
+      localStorage.setItem('userId', createdUser.id);
+      if (createdUser.storeId) {
+        setStoreId(createdUser.storeId);
+        localStorage.setItem('storeId', createdUser.storeId);
+        await api.get<ApiStore>(`/stores/${createdUser.storeId}`);
+      }
+      localStorage.setItem('userRole', 'store');
+      navigate('/store/products', { replace: true });
+    } catch (error) {
+      console.error('Ошибка регистрации магазина', error);
+      toast.error('Не удалось завершить регистрацию магазина.');
+    }
+  };
+
+  const handleBrandRegistration = async (profile: BrandProfile) => {
+    try {
+      let logoUrl: string | undefined;
+      if (profile.logoFile) {
+        logoUrl = await uploadPhoto(profile.logoFile);
+      }
+
+      const baseURL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000/api';
+      await axios.post(`${baseURL}/brands`, {
+        name: profile.name,
+        country: profile.country,
+        categoryId: profile.categoryId,
+        email: profile.email,
+        password: profile.password,
+        logoUrl,
+      });
+
+      toast.success('Бренд успешно зарегистрирован. Ожидайте подтверждения и войдите в систему.');
+      navigate('/login', { replace: true });
+    } catch (error) {
+      console.error('Ошибка регистрации бренда', error);
+      toast.error('Не удалось завершить регистрацию бренда.');
+    }
+  };
+
+  const handleLogout = () => {
+    setUser(null);
+    setUserId(null);
+    setStoreId(null);
+    setCategories([]);
+    setProducts([]);
+    setOffers([]);
+    setStores([]);
+    localStorage.removeItem('accessToken');
+    localStorage.removeItem('refreshToken');
+    localStorage.removeItem('userId');
+    localStorage.removeItem('storeId');
+    localStorage.removeItem('brandId');
+    localStorage.removeItem('userRole');
+    navigate('/login', { replace: true });
+  };
+
+  // Product handlers
+  const handleCreateProduct = () => {
+    // For store owners, show brand product selector instead of product form
+    if (user?.role === 'store') {
+      setShowBrandProductSelector(true);
+    } else {
+      // Brands can create new products
+      setEditingProduct(null);
+      setShowProductForm(true);
+    }
+  };
+
+  const handleAddBrandProduct = async (
+    brandProduct: Product,
+    quantity: number,
+    price: number,
+    currency: string,
+    isAvailable: boolean
+  ) => {
+    if (!storeId) {
+      toast.error('Не удалось определить магазин для создания оффера.');
+      return;
+    }
+    try {
+      const offerResponse = await api.post<ApiOffer>('/offers', {
+        productId: brandProduct.id,
+        storeId,
+        price,
+        currency,
+        quantity,
+      });
+      const createdOffer = offerResponse.data;
+      const offerDetails = await api.get<ApiOffer>(`/offers/${createdOffer.id}`);
+      setOffers((prev) => [...prev, offerDetails.data]);
+      setShowBrandProductSelector(false);
+    } catch (error) {
+      console.error('Ошибка создания оффера', error);
+      toast.error('Не удалось добавить товар в инвентарь.');
+    }
+  };
+
+  const handleEditProduct = (product: Product) => {
+    setEditingProduct(product);
+    setShowProductForm(true);
+  };
+
+  const handleSaveProduct = async (productData: Partial<Product>) => {
+    if (editingProduct) {
+      try {
+        if (user?.role === 'store' && editingProduct.offerId) {
+          const response = await api.put<ApiOffer>(`/offers/${editingProduct.offerId}`, {
+            price: productData.price ?? editingProduct.price,
+            currency: productData.currency ?? editingProduct.currency,
+            isAvailable: productData.isAvailable ?? editingProduct.isAvailable ?? true,
+            quantity: productData.quantity ?? editingProduct.quantity,
+          });
+          const updatedOffer = response.data;
+          setOffers((prev) => prev.map((offer) => (
+            offer.id === updatedOffer.id ? { ...offer, ...updatedOffer } : offer
+          )));
+          setShowProductForm(false);
+          setEditingProduct(null);
+          return;
+        }
+        await api.put(`/products/${editingProduct.id}`, {
+          name: productData.name ?? editingProduct.name,
+          categoryId: productData.categoryId ?? editingProduct.categoryId,
+          sku: productData.sku ?? editingProduct.sku,
+          images: productData.images ?? editingProduct.images,
+          weight: productData.weight ?? editingProduct.weight,
+          volume: productData.volume ?? editingProduct.volume,
+          unit: productData.unit ?? editingProduct.unit,
+          unitsPerPack: productData.unitsPerBox ?? editingProduct.unitsPerBox,
+          packageInfo: productData.packageInfo ?? editingProduct.packageInfo,
+          storageLife: productData.storageLife ?? editingProduct.storageLife,
+          productionDate: productData.productionDate ?? editingProduct.productionDate,
+          allergens: productData.allergens ?? editingProduct.allergens,
+          ageRestrictions: productData.ageRestrictions ?? editingProduct.ageRestrictions,
+          brandId: productData.brandId ?? editingProduct.brandId,
+        });
+        setProducts(products.map((p) =>
+          p.id === editingProduct.id ? { ...p, ...productData } : p
+        ));
+        setShowProductForm(false);
+        setEditingProduct(null);
+      } catch (error) {
+        console.error('Ошибка обновления товара', error);
+        toast.error('Не удалось обновить товар.');
+      }
+      return;
+    }
+
+    try {
+      if (!user) {
+        toast.error('Пользователь не найден.');
+        return;
+      }
+
+      // Создание товара брендом
+      if (user.role === 'brand') {
+        // Получаем brandId из user объекта или из localStorage как fallback
+        const brandId = user.brandId || localStorage.getItem('brandId');
+        if (!brandId) {
+          toast.error('Не удалось определить бренд для создания товара.');
+          return;
+        }
+
+        const response = await api.post('/products', {
+          name: productData.name,
+          categoryId: productData.categoryId,
+          sku: productData.sku,
+          brandId: brandId,
+          images: productData.images,
+          unitsPerPack: productData.unitsPerBox,
+          packageInfo: productData.packageInfo,
+          storageLife: productData.storageLife,
+          productionDate: productData.productionDate,
+          allergens: productData.allergens,
+          ageRestrictions: productData.ageRestrictions,
+        });
+        const newProduct = mapApiProduct(response.data, {
+          quantity: 0,
+          name: productData.name ?? '—',
+          sku: productData.sku ?? '—',
+          categoryId: productData.categoryId ?? '',
+          weight: productData.weight ?? '—',
+          volume: productData.volume ?? '—',
+          unitsPerBox: productData.unitsPerBox ?? 1,
+          createdBy: 'brand',
+          brandId: brandId,
+          images: productData.images,
+          packageInfo: productData.packageInfo,
+          storageLife: productData.storageLife,
+          productionDate: productData.productionDate,
+          allergens: productData.allergens,
+          ageRestrictions: productData.ageRestrictions,
+        });
+        setProducts([...products, newProduct]);
+        setShowProductForm(false);
+        setEditingProduct(null);
+        return;
+      }
+
+      // Создание товара для магазина (через дистрибьютора)
+      if (!user.distributorId) {
+        toast.error('Не удалось определить дистрибьютора для создания товара.');
+        return;
+      }
+      const response = await api.post('/products', {
+        distributorId: user.distributorId,
+        name: productData.name,
+        sku: productData.sku,
+        categoryId: productData.categoryId,
+        packageInfo: productData.packageInfo,
+        images: productData.images,
+      });
+      const newProduct = mapApiProduct(response.data, {
+        quantity: productData.quantity ?? 0,
+        name: productData.name ?? '—',
+        sku: productData.sku ?? '—',
+        categoryId: productData.categoryId ?? '',
+        packageInfo: productData.packageInfo,
+        createdBy: user?.role === 'brand' ? 'brand' : 'store',
+        images: productData.images,
+      });
+      setProducts([...products, newProduct]);
+      setShowProductForm(false);
+      setEditingProduct(null);
+    } catch (error) {
+      console.error('Ошибка создания товара', error);
+      toast.error('Не удалось создать товар.');
+    }
+  };
+
+  const handleDeleteProduct = async (productId: string, offerId?: string) => {
+    if (!confirm('Вы уверены, что хотите удалить этот товар?')) {
+      return false;
+    }
+    try {
+      if (offerId) {
+        await api.delete(`/offers/${offerId}`);
+        setOffers((prev) => prev.filter((offer) => offer.id !== offerId));
+      } else {
+        await api.delete(`/products/${productId}`);
+        setProducts(products.filter((p) => p.id !== productId));
+      }
+      return true;
+    } catch (error) {
+      console.error('Ошибка удаления товара', error);
+      toast.error('Не удалось удалить товар.');
+      return false;
+    }
+  };
+
+  const handleUpdateQuantity = async (product: Product, newQuantity: number) => {
+    if (!product.offerId) {
+      toast.error('Нет оффера для обновления количества.');
+      return;
+    }
+    try {
+      const response = await api.put<ApiOffer>(`/offers/${product.offerId}`, {
+        quantity: newQuantity,
+        isAvailable: product.isAvailable ?? true,
+      });
+      const updatedOffer = response.data;
+      setOffers((prev) => prev.map((offer) => (
+        offer.id === updatedOffer.id ? { ...offer, ...updatedOffer } : offer
+      )));
+    } catch (error) {
+      console.error('Ошибка обновления количества', error);
+      toast.error('Не удалось обновить количество.');
+    }
+  };
+
+  // Category handlers
+  const handleCreateCategory = (category: Omit<Category, 'id'>) => {
+    const newCategory: Category = {
+      id: Date.now().toString(),
+      ...category,
+    };
+    setCategories([...categories, newCategory]);
+  };
+
+  const handleEditCategory = (category: Category) => {
+    setCategories(categories.map((c) =>
+      c.id === category.id ? category : c
+    ));
+  };
+
+  const handleDeleteCategory = (categoryId: string) => {
+    if (confirm('Вы уверены, что хотите удалить эту категорию?')) {
+      // Delete category and all its children
+      const categoriesToDelete = [categoryId];
+      const childCategories = categories.filter((c) => c.parentId === categoryId);
+      childCategories.forEach((c) => categoriesToDelete.push(c.id));
+
+      setCategories(categories.filter((c) => !categoriesToDelete.includes(c.id)));
+    }
+  };
+
+  useEffect(() => {
+    if (!user) return;
+    let isActive = true;
+    const loadData = async () => {
+      try {
+        const [categoriesResponse, productsResponse, offersResponse, storesResponse] = await Promise.all([
+          api.get<ApiListResponse<ApiCategory>>('/categories'),
+          api.get<ApiListResponse<ApiProduct>>('/products'),
+          api.get<ApiListResponse<ApiOffer>>('/offers'),
+          api.get<ApiListResponse<ApiStore>>('/stores'),
+        ]);
+        if (!isActive) return;
+
+        console.log('GET /products response', productsResponse.data);
+
+        const loadedCategories = categoriesResponse.data?.items?.map((category) => ({
+          id: category.id,
+          name: category.name,
+        })) ?? [];
+        const loadedProducts = productsResponse.data?.items?.map((product) =>
+          mapApiProduct(product)
+        ) ?? [];
+        const loadedOffers = offersResponse.data?.items ?? [];
+        const loadedStores = storesResponse.data?.items ?? [];
+
+        const knownProductIds = new Set(loadedProducts.map((product) => product.id));
+        const missingProductIds = loadedOffers
+          .filter((offer) => !offer.product && offer.productId)
+          .map((offer) => offer.productId as string)
+          .filter((productId) => !knownProductIds.has(productId));
+        const missingProducts = await Promise.all(
+          missingProductIds.map((productId) =>
+            api.get<ApiProduct>(`/products/${productId}`).then((response) => response.data).catch(() => null)
+          )
+        );
+
+        const mergedProducts = [
+          ...loadedProducts,
+          ...missingProducts.filter(Boolean).map((product) => mapApiProduct(product!)),
+        ];
+
+        const knownCategoryIds = new Set(loadedCategories.map((category) => category.id));
+        const missingCategoryIds = mergedProducts
+          .map((product) => product.categoryId)
+          .filter((categoryId) => !knownCategoryIds.has(categoryId));
+        const missingCategories = await Promise.all(
+          missingCategoryIds.map((categoryId) =>
+            api.get<ApiCategory>(`/categories/${categoryId}`).then((response) => response.data).catch(() => null)
+          )
+        );
+
+        setCategories([
+          ...loadedCategories,
+          ...missingCategories.filter(Boolean).map((category) => ({
+            id: category!.id,
+            name: category!.name,
+          })),
+        ]);
+        setProducts(mergedProducts);
+        setOffers(loadedOffers);
+        setStores(loadedStores);
+      } catch (error) {
+        console.error('Ошибка загрузки данных', error);
+      }
+    };
+    loadData();
+    return () => {
+      isActive = false;
+    };
+  }, [user]);
+
+  const storeProducts = useMemo(() => {
+    if (!storeId) return [];
+    return offers
+      .filter((offer) => !offer.storeId || offer.storeId === storeId)
+      .map((offer) => {
+        if (offer.product) {
+          return mapApiProduct(offer.product, {
+            quantity: offer.quantity ?? 0,
+            createdBy: 'brand',
+            offerId: offer.id,
+            storeId: offer.storeId,
+            price: offer.price,
+            currency: offer.currency,
+            isAvailable: offer.isAvailable ?? true,
+          });
+        }
+        const fallbackProduct = products.find((item) => item.id === offer.productId);
+        if (!fallbackProduct) {
+          return null;
+        }
+        return mapApiProduct(
+          {
+            id: fallbackProduct.id,
+            name: fallbackProduct.name,
+            categoryId: fallbackProduct.categoryId,
+            sku: fallbackProduct.sku,
+            images: fallbackProduct.images,
+            weight: fallbackProduct.weight,
+            volume: fallbackProduct.volume,
+            unitsPerPack: fallbackProduct.unitsPerBox,
+          },
+          {
+            quantity: offer.quantity ?? 0,
+            createdBy: 'brand',
+            offerId: offer.id,
+            storeId: offer.storeId,
+            price: offer.price,
+            currency: offer.currency,
+            isAvailable: offer.isAvailable ?? true,
+          }
+        );
+      })
+      .filter(Boolean) as Product[];
+  }, [offers, products, storeId]);
+
+  const storesCount = stores.length;
+
+  const defaultAuthedPath =
+    user?.role === 'admin' ? '/admin/brands' :
+      user?.role === 'brand' ? '/brand/catalog' :
+        '/store/products';
+  const currentView = useMemo(() => {
+    if (!user) return 'products';
+    const path = location.pathname;
+    if (path.startsWith('/admin/brands')) return 'brands';
+    if (path.startsWith('/store/products')) return 'products';
+    if (path.startsWith('/store/inventory')) return 'inventory';
+    if (path.startsWith('/store/categories')) return 'categories';
+    if (path.startsWith('/store/search')) return 'search';
+    if (path.startsWith('/store/settings')) return 'settings';
+    if (path.startsWith('/brand/catalog')) return 'catalog';
+    if (path.startsWith('/brand/settings')) return 'settings';
+    if (user.role === 'admin') return 'brands';
+    return user.role === 'brand' ? 'catalog' : 'products';
+  }, [location.pathname, user]);
+
+  const handleNavigate = (view: string) => {
+    if (!user) return;
+    if (user.role === 'admin') {
+      if (view === 'brands') navigate('/admin/brands');
+      return;
+    }
+    if (user.role === 'store') {
+      if (view === 'products') navigate('/store/products');
+      if (view === 'inventory') navigate('/store/inventory');
+      if (view === 'categories') navigate('/store/categories');
+      if (view === 'search') navigate('/store/search');
+      if (view === 'settings') navigate('/store/settings');
+      return;
+    }
+    if (view === 'catalog') navigate('/brand/catalog');
+    if (view === 'settings') navigate('/brand/settings');
+  };
+
+  if (!user) {
+    if (isSessionRestoring) {
+      return <div className="p-4 text-sm text-muted-foreground">Восстановление сессии...</div>;
+    }
+    return (
+      <Routes>
+        <Route
+          path="/login"
+          element={
+            <Login
+              onLogin={handleLogin}
+              onNavigateToRegister={() => navigate('/register/role')}
+            />
+          }
+        />
+        <Route
+          path="/register/role"
+          element={<RoleSelection onSelectRole={handleRoleSelection} onBack={() => navigate('/login')} />}
+        />
+        <Route
+          path="/register/store"
+          element={<StoreRegistration onComplete={handleStoreRegistration} onBack={() => navigate('/register/role')} />}
+        />
+        <Route
+          path="/register/brand"
+          element={<BrandRegistration onComplete={handleBrandRegistration} onBack={() => navigate('/register/role')} />}
+        />
+        <Route path="/buyer" element={<BuyerHome />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
+    );
+  }
+
+  const uiRole = user.role === 'admin' ? 'admin' : user.role === 'brand' ? 'brand' : 'store';
+
+  return (
+    <div className="flex h-screen bg-background overflow-hidden">
+      {/* Desktop Sidebar - Hidden on Mobile */}
+      {user.role !== 'admin' && (
+        <div className="hidden md:block">
+          <Sidebar role={uiRole as 'store' | 'brand'} currentView={currentView} onNavigate={handleNavigate} />
+        </div>
+      )}
+
+      <div className="flex-1 flex flex-col overflow-hidden w-full">
+        <TopBar userEmail={user.email} role={uiRole} onLogout={handleLogout} />
+
+        <main className="flex-1 overflow-y-auto md:p-6">
+          <Routes>
+            {user.role === 'admin' ? (
+              <>
+                <Route
+                  path="/admin/brands"
+                  element={<BrandModeration />}
+                />
+                <Route path="/admin/*" element={<Navigate to="/admin/brands" replace />} />
+              </>
+            ) : user.role === 'store' ? (
+              <>
+                <Route
+                  path="/store/products"
+                  element={
+                    <ProductList
+                      products={storeProducts}
+                      categories={categories}
+                      onCreateProduct={handleCreateProduct}
+                      onEditProduct={handleEditProduct}
+                    />
+                  }
+                />
+                <Route
+                  path="/store/inventory"
+                  element={
+                    <Inventory
+                      products={storeProducts}
+                      categories={categories}
+                      onUpdateQuantity={handleUpdateQuantity}
+                    />
+                  }
+                />
+                <Route
+                  path="/store/categories"
+                  element={
+                    <CategoryManagement
+                      categories={categories}
+                      onCreateCategory={handleCreateCategory}
+                      onEditCategory={handleEditCategory}
+                      onDeleteCategory={handleDeleteCategory}
+                      readOnly
+                    />
+                  }
+                />
+                <Route path="/store/search" element={<StoreSearch storesCount={storesCount} />} />
+                <Route
+                  path="/store/settings"
+                  element={
+                    <AccountSettings
+                      userId={user.id}
+                      storeId={storeId}
+                      role="store"
+                      onUserUpdated={(updatedUser) => setUser(updatedUser)}
+                      onUserDeleted={handleLogout}
+                      onStoreDeleted={() => {
+                        setStoreId(null);
+                        localStorage.removeItem('storeId');
+                        navigate('/login', { replace: true });
+                      }}
+                    />
+                  }
+                />
+                <Route path="/store/*" element={<Navigate to="/store/products" replace />} />
+              </>
+            ) : (
+              <>
+                <Route
+                  path="/brand/catalog"
+                  element={
+                    <ProductCatalog
+                      products={brandProducts}
+                      categories={categories}
+                      onCreateProduct={handleCreateProduct}
+                      onEditProduct={handleEditProduct}
+                    />
+                  }
+                />
+                {/* Если бренд случайно попал на store-маршруты (например, по старой ссылке) — перенаправляем в каталог бренда */}
+                <Route path="/store/*" element={<Navigate to="/brand/catalog" replace />} />
+                <Route
+                  path="/brand/settings"
+                  element={
+                    <AccountSettings
+                      userId={user.id}
+                      role="brand"
+                      onUserUpdated={(updatedUser) => setUser(updatedUser)}
+                      onUserDeleted={handleLogout}
+                    />
+                  }
+                />
+                <Route path="/brand/*" element={<Navigate to="/brand/catalog" replace />} />
+              </>
+            )}
+            <Route path="/" element={<Navigate to={defaultAuthedPath} replace />} />
+            <Route path="*" element={<Navigate to={defaultAuthedPath} replace />} />
+          </Routes>
+        </main>
+
+        {/* Mobile Bottom Navigation */}
+        {user.role !== 'admin' && (
+          <MobileNav
+            role={uiRole as 'store' | 'brand'}
+            currentView={currentView}
+            onNavigate={handleNavigate}
+            userEmail={user.email}
+            onLogout={handleLogout}
+          />
+        )}
+      </div>
+
+      {/* Product Form Modal */}
+      {showProductForm && user.role === 'store' && (
+        <ProductForm
+          product={editingProduct || undefined}
+          categories={categories}
+          onSave={handleSaveProduct}
+          onDelete={async () => {
+            if (!editingProduct) return;
+            const deleted = await handleDeleteProduct(editingProduct.id, editingProduct.offerId);
+            if (deleted) {
+              setShowProductForm(false);
+              setEditingProduct(null);
+            }
+          }}
+          onCancel={() => {
+            setShowProductForm(false);
+            setEditingProduct(null);
+          }}
+        />
+      )}
+
+      {showProductForm && user.role === 'brand' && (
+        <BrandProductForm
+          product={editingProduct || undefined}
+          categories={categories}
+          onSave={handleSaveProduct}
+          onDelete={async () => {
+            if (!editingProduct) return;
+            const deleted = await handleDeleteProduct(editingProduct.id);
+            if (deleted) {
+              setShowProductForm(false);
+              setEditingProduct(null);
+            }
+          }}
+          onCancel={() => {
+            setShowProductForm(false);
+            setEditingProduct(null);
+          }}
+        />
+      )}
+
+      {/* Brand Product Selector Modal */}
+      {showBrandProductSelector && (
+        <BrandProductSelector
+          brandProducts={brandProducts}
+          categories={categories}
+          onAddProduct={handleAddBrandProduct}
+          onClose={() => setShowBrandProductSelector(false)}
+        />
+      )}
+    </div>
+  );
+}
